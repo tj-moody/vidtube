@@ -8,8 +8,9 @@ import (
 )
 
 var apiIndex = map[string]string{
-	"GET /api/v1/videos":  "list ready videos (query: count, page)",
-	"POST /api/v1/videos": "create video and get presigned upload url!",
+	"GET /api/v1/videos":      "list ready videos (query: count, page)",
+	"POST /api/v1/videos":     "create video and get presigned upload url!",
+	"GET /api/v1/videos/{id}": "get video details and status by id",
 }
 
 func handleAPIIndex(w http.ResponseWriter, r *http.Request) {

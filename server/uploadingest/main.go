@@ -122,6 +122,7 @@ func handle(ctx context.Context, store VideoStore, msg types.Message) bool {
 			slog.Info("upload event processed", "message_id", aws.ToString(msg.MessageId), "public_id", publicID, "key", record.S3.Object.Key)
 		}
 	}
+	slog.Info("Successfully processed", "msg", msg)
 	return ok
 }
 

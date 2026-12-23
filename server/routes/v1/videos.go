@@ -13,18 +13,53 @@ import (
 )
 
 type VideoUploadRequest struct {
-	URL      string `json:"url"`
-	Title    string `json:"title"`
-	AuthorID int64  `json:"authorID"`
+	URL         string `json:"url"`
+	Title       string `json:"title"`
+	Description string `json:"description,omitempty"`
+	AuthorID    int64  `json:"authorID"`
 }
 
 type VideoStore interface {
 	GetVideos(pageSize, pageNumber int) ([]db.Video, error)
+	GetVideo(publicID uuid.UUID) (*db.Video, error)
 	UploadVideo(publicID uuid.UUID, title string, authorID int64, s3Key string) (int64, error)
 }
 
 type Presigner interface {
 	GeneratePresignedUploadURL(ctx context.Context, key string, expires time.Duration) (string, error)
+}
+
+// GET /api/v1/videos/{id}
+func NewVideoItemHandler(store VideoStore) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+
+		idStr := r.PathValue("id")
+		publicID, err := uuid.Parse(idStr)
+		if err != nil {
+			http.Error(w, "Invalid video ID format", http.StatusBadRequest)
+			return
+		}
+
+		video, err := store.GetVideo(publicID)
+		if err != nil {
+			slog.Error("failed to retrieve video", "id", idStr, "error", err)
+			http.Error(w, "Internal database error", http.StatusInternalServerError)
+			return
+		}
+
+		if video == nil {
+			http.Error(w, "Video not found", http.StatusNotFound)
+			return
+		}
+
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		json.NewEncoder(w).Encode(video)
+	}
 }
 
 // GET, POST /api/v1/videos

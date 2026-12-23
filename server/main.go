@@ -31,6 +31,7 @@ func main() {
 
 	http.HandleFunc("GET /api/v1", handleWithCors(handleAPIIndex))
 	http.HandleFunc("/api/v1/videos", handleWithCors(v1.NewVideosHandler(database, store)))
+	http.HandleFunc("GET /api/v1/videos/{id}", handleWithCors(v1.NewVideoItemHandler(database)))
 
 	sqs_endpoint := os.Getenv("SQS_ENDPOINT")
 	go func() {

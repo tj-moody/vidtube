@@ -20,6 +20,7 @@ type Video struct {
 	Title    string `json:"title"`
 	Author   string `json:"author"`
 	Views    int    `json:"views"`
+	Status   string `json:"status"`
 }
 
 type User struct {
@@ -57,7 +58,7 @@ func (d *Database) GetVideos(page_size int, page_number int) ([]Video, error) {
 
 	offset := (page_number - 1) * page_size
 	rows, err := d.conn.Query(
-		`SELECT videos.id, videos.public_id, videos.title, users.name, videos.views
+		`SELECT videos.id, videos.public_id, videos.title, users.name, videos.views, videos.status
 		FROM videos JOIN users ON videos.author_id = users.id
 		WHERE videos.status = 'ready'
 		ORDER BY videos.id DESC
@@ -73,12 +74,30 @@ func (d *Database) GetVideos(page_size int, page_number int) ([]Video, error) {
 	var videos []Video
 	for rows.Next() {
 		var v Video
-		if err := rows.Scan(&v.ID, &v.PublicID, &v.Title, &v.Author, &v.Views); err != nil {
+		if err := rows.Scan(&v.ID, &v.PublicID, &v.Title, &v.Author, &v.Views, &v.Status); err != nil {
 			return nil, err
 		}
 		videos = append(videos, v)
 	}
 	return videos, nil
+}
+
+func (d *Database) GetVideo(publicID uuid.UUID) (*Video, error) {
+	var v Video
+	err := d.conn.QueryRow(
+		`SELECT videos.id, videos.public_id, videos.title, users.name, videos.views, videos.status
+		FROM videos JOIN users ON videos.author_id = users.id
+		WHERE videos.public_id = $1`,
+		publicID,
+	).Scan(&v.ID, &v.PublicID, &v.Title, &v.Author, &v.Views, &v.Status)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		slog.Error("failed to get video", "public_id", publicID, "error", err)
+		return nil, err
+	}
+	return &v, nil
 }
 
 func (d *Database) UploadVideo(publicID uuid.UUID, title string, authorID int64, s3Key string) (int64, error) {
