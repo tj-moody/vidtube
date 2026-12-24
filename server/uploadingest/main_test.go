@@ -17,7 +17,7 @@ type fakeVideoStore struct {
 	errors map[uuid.UUID]error
 }
 
-func (s *fakeVideoStore) MarkVideoReady(id uuid.UUID) error {
+func (s *fakeVideoStore) MarkVideoReady(ctx context.Context, id uuid.UUID) error {
 	s.calls = append(s.calls, id)
 	return s.errors[id]
 }

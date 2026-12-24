@@ -29,9 +29,7 @@ func main() {
 		os.Exit(1)
 	}
 
-	http.HandleFunc("GET /api/v1", handleWithCors(handleAPIIndex))
-	http.HandleFunc("/api/v1/videos", handleWithCors(v1.NewVideosHandler(database, store)))
-	http.HandleFunc("GET /api/v1/videos/{id}", handleWithCors(v1.NewVideoItemHandler(database)))
+	handler := routes(v1.VideoHandler{Store: database, Presigner: store})
 
 	sqs_endpoint := os.Getenv("SQS_ENDPOINT")
 	go func() {
@@ -44,7 +42,7 @@ func main() {
 
 	port := getPort()
 	slog.Info("Server running at http://0.0.0.0:" + port)
-	err = http.ListenAndServe("0.0.0.0:"+port, nil)
+	err = http.ListenAndServe("0.0.0.0:"+port, handler)
 	if err != nil {
 		slog.Error("server failed.", "err", err)
 		os.Exit(1)

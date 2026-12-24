@@ -1,6 +1,7 @@
 package v1
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -16,22 +17,31 @@ type mockStore struct {
 	err    error
 }
 
-func (m *mockStore) GetVideos(pageSize, pageNumber int) ([]db.Video, error) {
+func (m *mockStore) GetVideos(ctx context.Context, pageSize, pageNumber int) ([]db.Video, error) {
 	return nil, nil
 }
 
-func (m *mockStore) UploadVideo(publicID uuid.UUID, title string, authorID int64, s3Key string) (int64, error) {
+func (m *mockStore) CreatePendingVideo(publicID uuid.UUID, title string, authorID int64, s3Key string) (int64, error) {
 	return 1, nil
 }
 
-func (m *mockStore) GetVideo(publicID uuid.UUID) (*db.Video, error) {
+func (m *mockStore) GetVideo(ctx context.Context, publicID uuid.UUID) (*db.Video, error) {
 	if m.err != nil {
 		return nil, m.err
 	}
 	return m.videos[publicID], nil
 }
 
-func TestVideoItemHandler(t *testing.T) {
+type playbackSigner struct {
+	Presigner
+	sign func(context.Context, string) (string, error)
+}
+
+func (p playbackSigner) GeneratePlaybackURL(ctx context.Context, key string) (string, error) {
+	return p.sign(ctx, key)
+}
+
+func TestGetVideo(t *testing.T) {
 	validID := uuid.MustParse("11111111-1111-1111-1111-111111111111")
 	missingID := uuid.MustParse("22222222-2222-2222-2222-222222222222")
 
@@ -48,7 +58,7 @@ func TestVideoItemHandler(t *testing.T) {
 	}
 
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /api/v1/videos/{id}", NewVideoItemHandler(store))
+	mux.HandleFunc("GET /api/v1/videos/{id}", VideoHandler{Store: store}.GetVideo)
 
 	t.Run("returns 200 and video for existing ID", func(t *testing.T) {
 		req := httptest.NewRequest(http.MethodGet, "/api/v1/videos/"+validID.String(), nil)
@@ -92,7 +102,7 @@ func TestVideoItemHandler(t *testing.T) {
 	t.Run("returns 500 when store fails", func(t *testing.T) {
 		errorStore := &mockStore{err: errors.New("db error")}
 		errorMux := http.NewServeMux()
-		errorMux.HandleFunc("GET /api/v1/videos/{id}", NewVideoItemHandler(errorStore))
+		errorMux.HandleFunc("GET /api/v1/videos/{id}", VideoHandler{Store: errorStore}.GetVideo)
 
 		req := httptest.NewRequest(http.MethodGet, "/api/v1/videos/"+validID.String(), nil)
 		rec := httptest.NewRecorder()
@@ -102,4 +112,34 @@ func TestVideoItemHandler(t *testing.T) {
 			t.Fatalf("expected status 500, got %d", rec.Code)
 		}
 	})
+}
+
+func TestReadyPlayback(t *testing.T) {
+	id := uuid.New()
+	store := &mockStore{videos: map[uuid.UUID]*db.Video{id: {Status: "ready", S3Key: "original.mp4"}}}
+	for _, fail := range []bool{false, true} {
+		handler := VideoHandler{Store: store, Presigner: playbackSigner{sign: func(_ context.Context, key string) (string, error) {
+			if key != "original.mp4" {
+				t.Fatalf("unexpected key %q", key)
+			}
+			if fail {
+				return "", errors.New("signing failed")
+			}
+			return "https://example.com/play", nil
+		}}}
+		req := httptest.NewRequest("GET", "/", nil)
+		req.SetPathValue("id", id.String())
+		rec := httptest.NewRecorder()
+		handler.GetVideo(rec, req)
+		if fail {
+			if rec.Code != 500 {
+				t.Fatal(rec.Code)
+			}
+			continue
+		}
+		var body map[string]any
+		if rec.Code != 200 || json.Unmarshal(rec.Body.Bytes(), &body) != nil || body["playbackURL"] != "https://example.com/play" || body["S3Key"] != nil || rec.Header().Get("Cache-Control") != "no-store" {
+			t.Fatal(rec.Body.String())
+		}
+	}
 }

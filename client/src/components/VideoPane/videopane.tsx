@@ -9,7 +9,7 @@ const VideoPane = ({ video }: Props) => {
     console.log(video)
     return (
         <div className={styles.video_pane}>
-            <a href={`/watch?v=${encodeURIComponent(video.id)}`} target="_blank">
+            <a href={`/watch?v=${encodeURIComponent(video.id)}`}>
                 <img src={PLACEHOLDER_THUMBNAIL_URL} alt={video.title} />
             </a>
             <div key={video.id}>

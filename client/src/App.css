@@ -28,3 +28,27 @@ body {
 .subproject-link {
     margin: 2rem 3rem;
 }
+
+.watch {
+    width: min(94%, 1080px);
+    margin: 1.5rem auto;
+    overflow-wrap: anywhere;
+}
+
+.watch a {
+    color: #bcbdff;
+}
+
+.watch video {
+    display: block;
+    width: 100%;
+    aspect-ratio: 16 / 9;
+    max-height: 72vh;
+    margin-top: 1.25rem;
+    background: #101014;
+    border-radius: 12px;
+}
+
+.watch p {
+    color: #ccc;
+}

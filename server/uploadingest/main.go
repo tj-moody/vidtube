@@ -17,7 +17,7 @@ import (
 )
 
 type VideoStore interface {
-	MarkVideoReady(publicID uuid.UUID) error
+	MarkVideoReady(ctx context.Context, publicID uuid.UUID) error
 }
 
 type s3Event struct {
@@ -109,13 +109,16 @@ func handle(ctx context.Context, store VideoStore, msg types.Message) bool {
 
 	ok := true
 	for _, record := range event.Records {
+		if !strings.HasPrefix(record.EventName, "ObjectCreated:") {
+			continue
+		}
 		publicID, err := videoIDFromKey(record.S3.Object.Key)
 		if err != nil {
 			slog.Error("unrecognized object key, skipping", "key", record.S3.Object.Key, "error", err)
 			continue
 		}
 
-		if err := store.MarkVideoReady(publicID); err != nil {
+		if err := store.MarkVideoReady(ctx, publicID); err != nil {
 			slog.Error("failed to mark video ready", "error", err, "public_id", publicID)
 			ok = false
 		} else {
@@ -128,7 +131,7 @@ func handle(ctx context.Context, store VideoStore, msg types.Message) bool {
 
 func videoIDFromKey(key string) (uuid.UUID, error) {
 	parts := strings.Split(key, "/")
-	if len(parts) != 3 || parts[0] != "videos" || !strings.HasSuffix(parts[2], ".mp4") {
+	if len(parts) != 3 || parts[0] != "videos" || parts[2] != "original.mp4" {
 		return uuid.Nil, errors.New("unexpected s3 key layout")
 	}
 	return uuid.Parse(parts[1])

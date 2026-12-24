@@ -1,6 +1,7 @@
 package db
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"log/slog"
@@ -15,6 +16,7 @@ type Database struct {
 }
 
 type Video struct {
+	S3Key    string `json:"-"`
 	ID       int    `json:"-"`
 	PublicID string `json:"id"`
 	Title    string `json:"title"`
@@ -51,13 +53,13 @@ func New(dbURL string) (*Database, error) {
 // REQUIRES:
 // `page_number` >= 1
 // `page_size` >= 1
-func (d *Database) GetVideos(page_size int, page_number int) ([]Video, error) {
+func (d *Database) GetVideos(ctx context.Context, page_size int, page_number int) ([]Video, error) {
 	if page_number < 1 || page_size < 1 {
 		return nil, errors.New("invalid page number or size")
 	}
 
 	offset := (page_number - 1) * page_size
-	rows, err := d.conn.Query(
+	rows, err := d.conn.QueryContext(ctx,
 		`SELECT videos.id, videos.public_id, videos.title, users.name, videos.views, videos.status
 		FROM videos JOIN users ON videos.author_id = users.id
 		WHERE videos.status = 'ready'
@@ -71,7 +73,7 @@ func (d *Database) GetVideos(page_size int, page_number int) ([]Video, error) {
 	}
 	defer rows.Close()
 
-	var videos []Video
+	videos := []Video{}
 	for rows.Next() {
 		var v Video
 		if err := rows.Scan(&v.ID, &v.PublicID, &v.Title, &v.Author, &v.Views, &v.Status); err != nil {
@@ -79,17 +81,17 @@ func (d *Database) GetVideos(page_size int, page_number int) ([]Video, error) {
 		}
 		videos = append(videos, v)
 	}
-	return videos, nil
+	return videos, rows.Err()
 }
 
-func (d *Database) GetVideo(publicID uuid.UUID) (*Video, error) {
+func (d *Database) GetVideo(ctx context.Context, publicID uuid.UUID) (*Video, error) {
 	var v Video
-	err := d.conn.QueryRow(
-		`SELECT videos.id, videos.public_id, videos.title, users.name, videos.views, videos.status
+	err := d.conn.QueryRowContext(ctx,
+		`SELECT videos.id, videos.public_id, videos.title, users.name, videos.views, videos.status, videos.s3_key
 		FROM videos JOIN users ON videos.author_id = users.id
 		WHERE videos.public_id = $1`,
 		publicID,
-	).Scan(&v.ID, &v.PublicID, &v.Title, &v.Author, &v.Views, &v.Status)
+	).Scan(&v.ID, &v.PublicID, &v.Title, &v.Author, &v.Views, &v.Status, &v.S3Key)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -100,7 +102,7 @@ func (d *Database) GetVideo(publicID uuid.UUID) (*Video, error) {
 	return &v, nil
 }
 
-func (d *Database) UploadVideo(publicID uuid.UUID, title string, authorID int64, s3Key string) (int64, error) {
+func (d *Database) CreatePendingVideo(publicID uuid.UUID, title string, authorID int64, s3Key string) (int64, error) {
 	if title == "" {
 		return 0, errors.New("title cannot be empty")
 	}
@@ -125,26 +127,11 @@ func (d *Database) UploadVideo(publicID uuid.UUID, title string, authorID int64,
 	return id, nil
 }
 
-func (d *Database) MarkVideoReady(publicID uuid.UUID) error {
-	res, err := d.conn.Exec(
-		"UPDATE videos SET status = 'ready' WHERE public_id = $1 AND status IN ('pending', 'ready')",
-		publicID,
-	)
-	if err != nil {
-		slog.Error("failed to mark video ready", "error", err, "public_id", publicID)
-		return err
-	}
-
-	rows, err := res.RowsAffected()
-	if err != nil {
-		return err
-	}
-	if rows == 0 {
-		return errors.New("no pending or ready video found with id " + publicID.String())
-	}
-
-	slog.Info("marked video ready", "public_id", publicID)
-	return nil
+// Duplicate notifications and events for deleted videos are harmless.
+func (d *Database) MarkVideoReady(ctx context.Context, publicID uuid.UUID) error {
+	_, err := d.conn.ExecContext(ctx,
+		"UPDATE videos SET status = 'ready' WHERE public_id = $1 AND status = 'pending'", publicID)
+	return err
 }
 
 func (d *Database) CreateUser(name string, email string, password string) (int64, error) {

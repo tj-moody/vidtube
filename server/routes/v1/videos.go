@@ -20,64 +20,60 @@ type VideoUploadRequest struct {
 }
 
 type VideoStore interface {
-	GetVideos(pageSize, pageNumber int) ([]db.Video, error)
-	GetVideo(publicID uuid.UUID) (*db.Video, error)
-	UploadVideo(publicID uuid.UUID, title string, authorID int64, s3Key string) (int64, error)
+	GetVideos(ctx context.Context, pageSize, pageNumber int) ([]db.Video, error)
+	GetVideo(ctx context.Context, publicID uuid.UUID) (*db.Video, error)
+	CreatePendingVideo(publicID uuid.UUID, title string, authorID int64, s3Key string) (int64, error)
 }
 
 type Presigner interface {
+	GeneratePlaybackURL(ctx context.Context, key string) (string, error)
 	GeneratePresignedUploadURL(ctx context.Context, key string, expires time.Duration) (string, error)
 }
 
-// GET /api/v1/videos/{id}
-func NewVideoItemHandler(store VideoStore) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet {
-			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
-			return
-		}
-
-		idStr := r.PathValue("id")
-		publicID, err := uuid.Parse(idStr)
-		if err != nil {
-			http.Error(w, "Invalid video ID format", http.StatusBadRequest)
-			return
-		}
-
-		video, err := store.GetVideo(publicID)
-		if err != nil {
-			slog.Error("failed to retrieve video", "id", idStr, "error", err)
-			http.Error(w, "Internal database error", http.StatusInternalServerError)
-			return
-		}
-
-		if video == nil {
-			http.Error(w, "Video not found", http.StatusNotFound)
-			return
-		}
-
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusOK)
-		json.NewEncoder(w).Encode(video)
-	}
+type VideoHandler struct {
+	Store     VideoStore
+	Presigner Presigner
 }
 
-// GET, POST /api/v1/videos
-func NewVideosHandler(store VideoStore, presigner Presigner) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		switch r.Method {
-		case http.MethodGet:
-			videosGetHandler(store, w, r)
-		case http.MethodPost:
-			videosPostHandler(store, presigner, w, r)
-		default:
-			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+// GetVideo returns status for upload polling and a playback URL for ready videos.
+func (h VideoHandler) GetVideo(w http.ResponseWriter, r *http.Request) {
+	idStr := r.PathValue("id")
+	publicID, err := uuid.Parse(idStr)
+	if err != nil {
+		http.Error(w, "Invalid video ID format", http.StatusBadRequest)
+		return
+	}
+
+	video, err := h.Store.GetVideo(r.Context(), publicID)
+	if err != nil {
+		slog.Error("failed to retrieve video", "id", idStr, "error", err)
+		http.Error(w, "Video data unavailable", http.StatusInternalServerError)
+		return
+	}
+
+	if video == nil {
+		http.Error(w, "Video not found", http.StatusNotFound)
+		return
+	}
+
+	w.Header().Set("Cache-Control", "no-store")
+	var playbackURL string
+	if video.Status == "ready" {
+		playbackURL, err = h.Presigner.GeneratePlaybackURL(r.Context(), video.S3Key)
+		if err != nil {
+			http.Error(w, "Playback unavailable", http.StatusInternalServerError)
+			return
 		}
 	}
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(struct {
+		*db.Video
+		PlaybackURL string `json:"playbackURL,omitempty"`
+	}{video, playbackURL})
 }
 
-// POST /api/v1/videos
-func videosPostHandler(store VideoStore, presigner Presigner, w http.ResponseWriter, r *http.Request) {
+// StartUpload creates a pending record and authorizes a direct upload to S3.
+func (h VideoHandler) StartUpload(w http.ResponseWriter, r *http.Request) {
 	var req VideoUploadRequest
 
 	err := json.NewDecoder(r.Body).Decode(&req)
@@ -102,14 +98,14 @@ func videosPostHandler(store VideoStore, presigner Presigner, w http.ResponseWri
 		return
 	}
 	s3Key := fmt.Sprintf("videos/%s/original.mp4", videoID)
-	uploadURL, err := presigner.GeneratePresignedUploadURL(r.Context(), s3Key, 15*time.Minute)
+	uploadURL, err := h.Presigner.GeneratePresignedUploadURL(r.Context(), s3Key, 15*time.Minute)
 	if err != nil {
 		slog.Error("failed to generate presigned url", "error", err)
 		http.Error(w, "Failed to generate upload url", http.StatusInternalServerError)
 		return
 	}
 
-	if _, err := store.UploadVideo(videoID, req.Title, req.AuthorID, s3Key); err != nil {
+	if _, err := h.Store.CreatePendingVideo(videoID, req.Title, req.AuthorID, s3Key); err != nil {
 		slog.Error("failed to add video", "error", err)
 		http.Error(w, "failed to add video: ", http.StatusInternalServerError)
 		return
@@ -125,7 +121,8 @@ func videosPostHandler(store VideoStore, presigner Presigner, w http.ResponseWri
 }
 
 // GET /api/v1/videos
-func videosGetHandler(store VideoStore, w http.ResponseWriter, r *http.Request) {
+func (h VideoHandler) ListVideos(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
 	countStr := r.URL.Query().Get("count")
 	pageStr := r.URL.Query().Get("page")
 
@@ -145,9 +142,9 @@ func videosGetHandler(store VideoStore, w http.ResponseWriter, r *http.Request) 
 		page = 1
 	}
 
-	videos, err := store.GetVideos(count, page)
+	videos, err := h.Store.GetVideos(r.Context(), count, page)
 	if err != nil {
-		http.Error(w, "Internal database error", http.StatusInternalServerError)
+		http.Error(w, "Video data unavailable", http.StatusInternalServerError)
 		return
 	}
 

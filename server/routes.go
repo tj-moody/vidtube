@@ -5,12 +5,14 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+
+	v1 "vidtube/routes/v1"
 )
 
 var apiIndex = map[string]string{
 	"GET /api/v1/videos":      "list ready videos (query: count, page)",
-	"POST /api/v1/videos":     "create video and get presigned upload url!",
-	"GET /api/v1/videos/{id}": "get video details and status by id",
+	"POST /api/v1/videos":     "start an upload and get a presigned PUT URL",
+	"GET /api/v1/videos/{id}": "get video status, details and playback URL when ready",
 }
 
 func handleAPIIndex(w http.ResponseWriter, r *http.Request) {
@@ -28,7 +30,16 @@ func enableCORS(w http.ResponseWriter) {
 	w.Header().Set("Vary", "Access-Control-Request-Headers")
 }
 
-func handleWithCors(handler func(w http.ResponseWriter, r *http.Request)) func(http.ResponseWriter, *http.Request) {
+func routes(videos v1.VideoHandler) http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/v1", handleAPIIndex)
+	mux.HandleFunc("GET /api/v1/videos", videos.ListVideos)
+	mux.HandleFunc("GET /api/v1/videos/{id}", videos.GetVideo)
+	mux.HandleFunc("POST /api/v1/videos", videos.StartUpload)
+	return withCORS(mux)
+}
+
+func withCORS(handler http.Handler) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		enableCORS(w)
 		slog.Info("request", "method", r.Method, "path", r.URL.Path, "body", r.Body)
@@ -37,8 +48,7 @@ func handleWithCors(handler func(w http.ResponseWriter, r *http.Request)) func(h
 			w.WriteHeader(http.StatusOK)
 			return
 		}
-		handler(w, r)
-
+		handler.ServeHTTP(w, r)
 	}
 }
 

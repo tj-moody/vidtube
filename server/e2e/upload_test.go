@@ -7,6 +7,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -139,6 +140,35 @@ func TestUpload(t *testing.T) {
 	if !listed(t, ctx, upload.ID, title) {
 		t.Fatal("Ready video is missing from the API")
 	}
+	details, _ := request(t, ctx, http.MethodGet, api+"/"+upload.ID, nil, nil, http.StatusOK)
+	var item struct {
+		PlaybackURL string `json:"playbackURL"`
+	}
+	check(t, json.Unmarshal(details, &item))
+	if !strings.HasPrefix(item.PlaybackURL, "http://localhost:4566/"+bucket+"/"+key+"?") || len(video) < 32 {
+		t.Fatal("Expected a local playback URL and at least 32 bytes")
+	}
+	for _, start := range []int{0, len(video) / 2} {
+		span := fmt.Sprintf("%d-%d", start, start+15)
+		part, h := request(t, ctx, http.MethodGet, item.PlaybackURL, nil, http.Header{"Range": {"bytes=" + span}}, http.StatusPartialContent)
+		t.Log("Playback", h.Get("Content-Range"))
+		if h.Get("Content-Range") != fmt.Sprintf("bytes %s/%d", span, len(video)) || !bytes.Equal(part, video[start:start+16]) {
+			t.Fatalf("Wrong playback range for %s", span)
+		}
+	}
+	t.Log("Failed videos stay hidden even when their objects exist")
+	_, err = db.ExecContext(ctx, "UPDATE videos SET status='failed' WHERE public_id=$1", upload.ID)
+	check(t, err)
+	if listed(t, ctx, upload.ID, title) {
+		t.Fatal("Failed video was listed")
+	}
+	details, _ = request(t, ctx, http.MethodGet, api+"/"+upload.ID, nil, nil, http.StatusOK)
+	var failed struct{ Status, PlaybackURL string }
+	check(t, json.Unmarshal(details, &failed))
+	if failed.Status != "failed" || failed.PlaybackURL != "" {
+		t.Fatal("Failed video received playback access")
+	}
+
 }
 
 func request(t *testing.T, ctx context.Context, method, url string, body []byte, headers http.Header, statuses ...int) ([]byte, http.Header) {

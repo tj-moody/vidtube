@@ -2,6 +2,7 @@ package storage
 
 import (
 	"context"
+
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -49,5 +50,17 @@ func (s *S3Client) GeneratePresignedUploadURL(ctx context.Context, key string, e
 		return "", err
 	}
 
+	return req.URL, nil
+}
+
+func (s *S3Client) GeneratePlaybackURL(ctx context.Context, key string) (string, error) {
+	req, err := s.presignClient.PresignGetObject(ctx, &s3.GetObjectInput{
+		Bucket:              aws.String(s.bucket),
+		Key:                 aws.String(key),
+		ResponseContentType: aws.String("video/mp4"),
+	}, s3.WithPresignExpires(4*time.Hour))
+	if err != nil {
+		return "", err
+	}
 	return req.URL, nil
 }
